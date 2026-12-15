@@ -1,0 +1,263 @@
+-- Roblox Studio | StarterPlayer > StarterPlayerScripts > LocalScript
+local RunService = game:GetService("RunService")
+local input = game:GetService("UserInputService")
+
+local playerGui = game:GetService("Players").LocalPlayer:WaitForChild("PlayerGui")
+if playerGui:FindFirstChild("WindowPreview") then return end
+
+local color = Color3.fromRGB(255, 0, 221)
+local distance = 100
+local showWindows = true
+local hideBottom = true
+local tracked = {}
+
+local gui = Instance.new("ScreenGui")
+gui.Name = "WindowPreview"
+gui.ResetOnSpawn = false
+gui.Parent = playerGui
+
+-- Keep the markers in the same persistent ScreenGui as the controls.
+local visuals
+local function ensureVisuals()
+    if visuals and visuals.Parent == gui then return end
+    for _, state in pairs(tracked) do
+        if state.target then
+            state.target.group:Destroy()
+            state.target = nil
+        end
+    end
+    if visuals then visuals:Destroy() end
+    visuals = Instance.new("Folder")
+    visuals.Name = "WindowPreviewVisuals"
+    visuals.Parent = gui
+end
+
+local panel = Instance.new("Frame")
+panel.Size = UDim2.fromOffset(212, 94)
+panel.Position = UDim2.new(0, 14, 0.5, -47)
+panel.BackgroundColor3 = Color3.fromRGB(19, 19, 23)
+panel.Parent = gui
+Instance.new("UICorner", panel).CornerRadius = UDim.new(0, 10)
+
+local function toggle(label, y, enabled, changed)
+    local button = Instance.new("TextButton")
+    button.Size = UDim2.fromOffset(196, 35)
+    button.Position = UDim2.fromOffset(8, y)
+    button.BackgroundColor3 = Color3.fromRGB(33, 33, 39)
+    button.Text = "   " .. label
+    button.TextXAlignment = Enum.TextXAlignment.Left
+    button.Font = Enum.Font.GothamMedium
+    button.TextSize = 14
+    button.TextColor3 = Color3.fromRGB(240, 240, 245)
+    button.Parent = panel
+    Instance.new("UICorner", button).CornerRadius = UDim.new(0, 6)
+
+    local track = Instance.new("Frame")
+    track.Size = UDim2.fromOffset(34, 18)
+    track.Position = UDim2.fromOffset(151, 8)
+    track.Parent = button
+    Instance.new("UICorner", track).CornerRadius = UDim.new(1, 0)
+    local knob = Instance.new("Frame")
+    knob.Size = UDim2.fromOffset(14, 14)
+    knob.BackgroundColor3 = Color3.new(1, 1, 1)
+    knob.Parent = track
+    Instance.new("UICorner", knob).CornerRadius = UDim.new(1, 0)
+    local function draw()
+        track.BackgroundColor3 = enabled and color or Color3.fromRGB(78, 78, 86)
+        knob.Position = UDim2.fromOffset(enabled and 18 or 2, 2)
+    end
+    draw()
+    local function switch()
+        enabled = not enabled
+        draw()
+        changed(enabled)
+    end
+    button.Activated:Connect(switch)
+    return switch, button
+end
+
+local function isWindow(part)
+    if part.Name ~= "Bottom" or not part:IsA("Part") then return false end
+    local parent = part.Parent
+    if not parent then return false end
+    local name = parent.Name:lower()
+    if name == "window" or name == "window\\" then return true end
+    local size = part.Size
+    return part:FindFirstAncestor("Map") ~= nil
+        and math.abs(size.X - 4.5) < 0.01
+        and math.abs(size.Y - 2.787) < 0.01
+end
+
+local function box(part, parent, transparency, layer)
+    local shape = Instance.new("BoxHandleAdornment")
+    shape.Adornee = part
+    shape.AlwaysOnTop = true
+    shape.ZIndex = layer
+    shape.Color3 = color
+    shape.Transparency = transparency
+    shape.Parent = parent
+    return shape
+end
+
+local function createTarget(part)
+    local group = Instance.new("Folder")
+    group.Name = "WindowMarker"
+    local fill = box(part, group, 0.9, 1)
+    fill.Size = part.Size
+    local borders = {}
+    for i = 1, 6 do
+        borders[i] = box(part, group, 0, 2)
+        borders[i].Visible = false
+    end
+    return {group = group, fill = fill, borders = borders}
+end
+
+local axes = {Vector3.xAxis, Vector3.yAxis, Vector3.zAxis}
+local signs = {-1, 1}
+
+-- A silhouette edge separates a camera-facing face from a back-facing one.
+local function outline(target, size, eye, width)
+    local half = size * 0.5
+    local count = 0
+    for i = 1, 3 do
+        local axis = axes[i]
+        local a = axes[i % 3 + 1]
+        local b = axes[(i + 1) % 3 + 1]
+        local extentA, extentB = half:Dot(a), half:Dot(b)
+        local eyeA, eyeB = eye:Dot(a), eye:Dot(b)
+        for _, u in ipairs(signs) do
+            for _, v in ipairs(signs) do
+                if (eyeA * u > extentA) ~= (eyeB * v > extentB) then
+                    count = count + 1
+                    local edge = target.borders[count]
+                    edge.CFrame = CFrame.new(a * (u * extentA) + b * (v * extentB))
+                    edge.Size = axis * size:Dot(axis) + Vector3.one * width
+                    edge.Visible = true
+                end
+            end
+        end
+    end
+    for i = count + 1, #target.borders do
+        target.borders[i].Visible = false
+    end
+end
+
+local function refresh(report)
+    if showWindows then ensureVisuals() end
+    local total, active, nearest = 0, 0, math.huge
+    local camera = workspace.CurrentCamera
+    local eye = camera and camera.CFrame.Position
+    local scale = camera and 3 * math.tan(math.rad(camera.FieldOfView / 2))
+        / math.max(camera.ViewportSize.Y, 1) or 0
+    for part, state in pairs(tracked) do
+        local range = eye and (eye - part.Position).Magnitude
+        if report then
+            total = total + 1
+            if range then nearest = math.min(nearest, range) end
+        end
+        local target = state.target
+        if showWindows and range and range <= distance then
+            if not target then
+                target = createTarget(part)
+                state.target = target
+            end
+            local localEye = part.CFrame:PointToObjectSpace(eye)
+            local size = part.Size
+            local width = math.max(0.002, range * scale)
+            if target.eye ~= localEye or target.fill.Size ~= size or target.width ~= width then
+                target.eye = localEye
+                target.width = width
+                target.fill.Size = size
+                outline(target, size, localEye, width)
+            end
+            if not target.group.Parent then target.group.Parent = visuals end
+            if report then active = active + 1 end
+        elseif target and target.group.Parent then
+            target.group.Parent = nil
+        end
+    end
+    if report then
+        print(("[WindowPreview] tracked=%d active=%d nearest=%s camera=%s"):format(
+            total, active, nearest < math.huge and tostring(math.floor(nearest)) or "n/a", tostring(camera)))
+    end
+end
+
+local function track(part)
+    if tracked[part] or not isWindow(part) then return end
+    tracked[part] = {original = part.LocalTransparencyModifier}
+    if hideBottom then part.LocalTransparencyModifier = 1 end
+end
+
+local function untrack(part)
+    local state = tracked[part]
+    if not state then return end
+    tracked[part] = nil
+    if state.target then state.target.group:Destroy() end
+    if hideBottom then part.LocalTransparencyModifier = state.original end
+end
+
+local switchWindows, menuButton = toggle("Window ESP  [J]", 8, showWindows, function(value)
+    showWindows = value
+    refresh(value)
+end)
+
+local switchBottom = toggle("Hide Bottom  [K]", 51, hideBottom, function(value)
+    hideBottom = value
+    for part, state in pairs(tracked) do
+        if value then state.original = part.LocalTransparencyModifier end
+        part.LocalTransparencyModifier = value and 1 or state.original
+    end
+end)
+
+local savedMouse
+local function releaseMenu()
+    if not savedMouse then return end
+    menuButton.Modal = false
+    input.MouseBehavior = savedMouse.behavior
+    input.MouseIconEnabled = savedMouse.icon
+    savedMouse = nil
+end
+
+local shortcuts = input.InputBegan:Connect(function(key, processed)
+    if processed or input:GetFocusedTextBox() then return end
+    if key.KeyCode == Enum.KeyCode.K then
+        switchBottom()
+    elseif key.KeyCode == Enum.KeyCode.J then
+        switchWindows()
+    elseif key.KeyCode == Enum.KeyCode.U then
+        if savedMouse then
+            releaseMenu()
+        else
+            savedMouse = {behavior = input.MouseBehavior, icon = input.MouseIconEnabled}
+            menuButton.Modal = true
+            input.MouseBehavior = Enum.MouseBehavior.Default
+            input.MouseIconEnabled = true
+        end
+    end
+end)
+
+local added = workspace.DescendantAdded:Connect(track)
+local removed = workspace.DescendantRemoving:Connect(untrack)
+for _, part in ipairs(workspace:GetDescendants()) do
+    track(part)
+end
+refresh()
+
+local elapsed = 0
+local timer = RunService.Heartbeat:Connect(function(dt)
+    if not showWindows then return end
+    elapsed = elapsed + dt
+    if elapsed < 0.1 then return end
+    elapsed = 0
+    refresh()
+end)
+
+gui.Destroying:Connect(function()
+    shortcuts:Disconnect()
+    releaseMenu()
+    added:Disconnect()
+    removed:Disconnect()
+    timer:Disconnect()
+    for part in pairs(tracked) do untrack(part) end
+    if visuals then visuals:Destroy() end
+end)
